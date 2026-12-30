@@ -241,16 +241,22 @@ _PAGE_HTML = """<!doctype html>
 <html lang="zh-TW">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>104 人力銀行登入</title>
 <style>
   html, body { margin: 0; padding: 0; background: #111; color: #eee; font-family: sans-serif; }
   #status { padding: 8px 12px; font-size: 14px; background: #222; }
   #screen { display: block; width: 100%; max-width: 1600px; margin: 0 auto; cursor: default; background: #000; }
+  /* 看不見的輸入欄：手機要有輸入欄取得焦點才會跳出鍵盤。字級小於 16px 時 iPhone 會放大頁面。 */
+  #typing { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0;
+    font-size: 16px; opacity: 0; resize: none; }
 </style>
 </head>
 <body>
 <div id="status">連線中……</div>
 <img id="screen" draggable="false" alt="live screencast">
+<textarea id="typing" aria-label="輸入到 104 登入畫面" tabindex="-1" autocomplete="off"
+  autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
 <script>
 (function () {
   "use strict";
@@ -309,8 +315,47 @@ _PAGE_HTML = """<!doctype html>
 
   img.oncontextmenu = function (e) { e.preventDefault(); };
 
+  // ── 手機鍵盤 ──
+  // 實體鍵盤由下面 window 的 keydown/keyup 處理；手機鍵盤的文字多半沒有可用的 keydown
+  // （key 是 "Unidentified"），只能從輸入欄的 input 事件取得，再拆成逐字的按鍵送出。
+  // 欄位固定留一個佔位字元：欄位是空的時候，Android 的刪除鍵不會產生任何事件。
+  var typing = document.getElementById("typing");
+  var PLACEHOLDER = "\\u200b";
+  var composing = false;
+  var touching = false;
+  typing.value = PLACEHOLDER;
+
+  function press(key) {
+    send({ type: "keydown", key: key });
+    send({ type: "keyup", key: key });
+  }
+  function flushTyping() {
+    Array.from(typing.value.split(PLACEHOLDER).join("")).forEach(function (ch) {
+      press(ch === "\\n" ? "Enter" : ch);
+    });
+    typing.value = PLACEHOLDER;
+  }
+  typing.addEventListener("compositionstart", function () { composing = true; });
+  typing.addEventListener("compositionend", function () { composing = false; flushTyping(); });
+  typing.addEventListener("input", function (e) {
+    if (composing || e.isComposing) return;
+    if (e.inputType === "deleteContentBackward") press("Backspace");
+    flushTyping();
+  });
+
+  img.addEventListener("pointerdown", function (e) { touching = e.pointerType === "touch"; });
+
   img.addEventListener("mousedown", function (e) {
     e.preventDefault();
+    if (touching) {
+      // 手機只在手勢中「取得」焦點時跳出鍵盤，已有焦點（例如鍵盤被收起）要先放掉。放掉焦點
+      // 也會結束組字，文字會在這次點擊之前送到原本的欄位。輸入欄移到手指的位置，頁面放大時
+      // 才不會被捲到別處。
+      typing.blur();
+      typing.style.left = e.pageX + "px";
+      typing.style.top = e.pageY + "px";
+      typing.focus({ preventScroll: true });
+    }
     send(Object.assign({ type: "mouse", event: "mousePressed",
       button: e.button, clickCount: e.detail || 1 }, geometry(e)));
   });
@@ -345,12 +390,18 @@ _PAGE_HTML = """<!doctype html>
       button: -1, clickCount: 0, deltaX: e.deltaX, deltaY: e.deltaY }, geometry(e)));
   }, { passive: false });
 
+  // 手機鍵盤組字中、或沒有實際 key 的按鍵：交給輸入欄，攔下來文字就不會進來。
+  function isTypingKey(e) {
+    return e.target === typing && (composing || e.isComposing || e.key === "Unidentified" || e.key === "Process");
+  }
   window.addEventListener("keydown", function (e) {
+    if (isTypingKey(e)) return;
     e.preventDefault();
     send({ type: "keydown", key: e.key,
       shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey });
   });
   window.addEventListener("keyup", function (e) {
+    if (isTypingKey(e)) return;
     e.preventDefault();
     send({ type: "keyup", key: e.key,
       shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey });

@@ -1027,7 +1027,12 @@ def _project_field(which: str, obj: object, keys: tuple[str, ...] | None) -> dic
     projected: dict = {}
     for key in keys:
         if key not in obj:
-            raise ToolAbort(_error_malformed(f"{which}.{key} missing"), kind="malformed")
+            # Key names only, never values: enough to tell "104 omitted it" from
+            # "104 renamed it", without leaking what the response carried.
+            received = ", ".join(sorted(map(str, obj))) or "none"
+            raise ToolAbort(
+                _error_malformed(f"{which}.{key} missing; keys received: {received}"), kind="malformed",
+            )
         projected[key] = obj[key]
     return projected
 

@@ -1,0 +1,74 @@
+"""The login view page on a phone: a tap must focus a real text field (that is what makes the
+phone open its keyboard), and text that arrives only through `input` events must reach the
+stream as key events. Runs the served page in a real Chromium; skipped where none is installed.
+"""
+import asyncio
+
+import pytest
+from aiohttp.test_utils import TestServer
+from patchright.async_api import Error, async_playwright
+
+from mcp104.web.auth_server import create_auth_app
+from tests.test_auth_server import FakeStream
+
+
+async def _wait_for(condition):
+    for _ in range(100):
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("condition was not met in time")
+
+
+@pytest.mark.asyncio
+async def test_phone_tap_focuses_a_text_field_and_its_text_reaches_the_stream():
+    stream = FakeStream()
+
+    def keys():
+        return [e["key"] for e in stream.dispatched if e["type"] == "keydown"]
+
+    async with TestServer(create_auth_app({"tok": stream}.get)) as server, async_playwright() as p:
+        try:
+            browser = await p.chromium.launch()
+        except Error as exc:
+            pytest.skip(f"no Chromium for this test: {str(exc).splitlines()[0]}")
+        context = await browser.new_context(**p.devices["Pixel 5"])
+        page = await context.new_page()
+        await page.goto(str(server.make_url("/auth/tok")))
+        await _wait_for(lambda: stream.viewers)
+        await page.evaluate("document.getElementById('screen').style.height = '200px'")
+        active = "document.activeElement.id"
+        assert await page.evaluate(active) != "typing"
+
+        await page.touchscreen.tap(100, 120)
+        assert await page.evaluate(active) == "typing"
+
+        # execCommand fires `input` without `keydown`, as Android keyboards do.
+        await page.evaluate("""() => {
+            document.execCommand('insertText', false, 'aB1');
+            document.execCommand('delete');
+            document.execCommand('delete');
+            document.execCommand('insertLineBreak');
+        }""")
+        await _wait_for(lambda: len(keys()) >= 6)
+        assert keys() == ["a", "B", "1", "Backspace", "Backspace", "Enter"]
+
+        # A word still being composed is committed to the old field before the next tap lands.
+        stream.dispatched.clear()
+        cdp = await context.new_cdp_session(page)
+        await cdp.send("Input.imeSetComposition", {"text": "xy", "selectionStart": 2, "selectionEnd": 2})
+        assert keys() == []
+        await page.touchscreen.tap(50, 150)
+        await _wait_for(lambda: any(e.get("event") == "mousePressed" for e in stream.dispatched))
+        order = [e.get("key") or e["event"] for e in stream.dispatched
+                 if e["type"] == "keydown" or e.get("event") == "mousePressed"]
+        assert order == ["x", "y", "mousePressed"]
+
+        # A physical keyboard is still sent exactly once.
+        stream.dispatched.clear()
+        await page.keyboard.type("q")
+        await page.keyboard.press("Backspace")
+        await _wait_for(lambda: len(keys()) >= 2)
+        await asyncio.sleep(0.2)
+        assert keys() == ["q", "Backspace"]
+        await browser.close()

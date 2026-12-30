@@ -558,13 +558,14 @@ async def test_T27_send_inquiry_empty_emailcc_list_is_sent_as_is(tmp_path, monke
 @pytest.mark.asyncio
 async def test_T28_send_inquiry_emailcc_missing_or_wrong_type_aborts_before_third_request(tmp_path, monkeypatch):
     ctx, info, db = await _new_session(tmp_path)
-    missing_cc = _raw_from_body({"data": {}, "metadata": {}})
+    missing_cc = _raw_from_body({"data": {"recruiters": [{"email": "rec@example.invalid"}]}, "metadata": {}})
     spy = _install_seq_fetch(monkeypatch, [_RESOLVE_IDNO_OK, missing_cc])
 
     result = await send_inquiry(ctx=ctx, job_id="12355016", candidate_id=_PID_SHAPED_ID, message=_SYNTHETIC_LETTER)
 
     assert len(spy.calls) == 2
-    assert "error" in result
+    assert "data.emailCC missing; keys received: recruiters" in result["error"]
+    assert "rec@example.invalid" not in result["error"]
     assert await db.get_daily_sent_count(info.account_label) == 0
 
     ctx2, info2, db2 = await _new_session(tmp_path)
