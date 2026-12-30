@@ -53,8 +53,9 @@ log = logging.getLogger("104-mcp.events")
 class LastInfo:
     """The part of `event/last-info` the event routes use."""
 
-    # data.emailCC — must be present and a list, otherwise the send aborts
-    # before the third request.
+    # data.emailCC — [] when 104 leaves the key out, which it does for an account
+    # with no CC recipients (measured 2026-12-30). Any other non-list aborts the
+    # send before the third request.
     email_cc: list
     # data.recruiters, verbatim; None when the key is absent. Parsed only by the
     # route that asks for it (`_recruiter_ids`), never by the skeleton.
@@ -134,12 +135,14 @@ async def send_event(
 
             last_info_payload = await request(
                 ENDPOINTS["event_last_info"],
-                pick_data=("emailCC",), pick_data_optional=("recruiters",), pick_metadata=(),
+                pick_data=(), pick_data_optional=("emailCC", "recruiters"), pick_metadata=(),
             )
             email_cc = last_info_payload["data"]["emailCC"]
+            if email_cc is None:
+                email_cc = []
             if not isinstance(email_cc, list):
-                # Present but not a list — the projection only checks presence,
-                # the type check is this function's own job. Aborts BEFORE the
+                # The projection does not look at types, so the check is this
+                # function's own job. Aborts BEFORE the
                 # third request is issued; send_attempted is still False here.
                 raise ToolAbort(
                     {"error": "104 回應結構異常（emailCC 非陣列），可能是介面已變更，請回報"},

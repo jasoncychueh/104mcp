@@ -556,27 +556,34 @@ async def test_T27_send_inquiry_empty_emailcc_list_is_sent_as_is(tmp_path, monke
 
 
 @pytest.mark.asyncio
-async def test_T28_send_inquiry_emailcc_missing_or_wrong_type_aborts_before_third_request(tmp_path, monkeypatch):
+async def test_T28_send_inquiry_emailcc_left_out_by_104_is_sent_as_no_cc(tmp_path, monkeypatch):
+    """The shape measured for an account with no CC recipients: every other key is there."""
     ctx, info, db = await _new_session(tmp_path)
-    missing_cc = _raw_from_body({"data": {"recruiters": [{"email": "rec@example.invalid"}]}, "metadata": {}})
-    spy = _install_seq_fetch(monkeypatch, [_RESOLVE_IDNO_OK, missing_cc])
+    script = _inquiry_script()
+    script[1] = _raw_from_body({
+        "data": {"contactJobNo": "1", "jobName": "j", "contact": "", "contactTel": "", "location": "",
+                 "isWithDetail": True, "recruiters": []},
+        "metadata": {"quota": 299},
+    })
+    spy = _install_seq_fetch(monkeypatch, script)
+
+    result = await send_inquiry(ctx=ctx, job_id="12355016", candidate_id=_PID_SHAPED_ID, message=_SYNTHETIC_LETTER)
+
+    assert result["sent"] == "confirmed"
+    assert spy.calls[2][2]["emailCC"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_info", [{"data": {"emailCC": "not-a-list"}, "metadata": {}}, {"data": [], "metadata": {}}])
+async def test_send_inquiry_malformed_last_info_aborts_before_third_request(tmp_path, monkeypatch, last_info):
+    ctx, info, db = await _new_session(tmp_path)
+    spy = _install_seq_fetch(monkeypatch, [_RESOLVE_IDNO_OK, _raw_from_body(last_info)])
 
     result = await send_inquiry(ctx=ctx, job_id="12355016", candidate_id=_PID_SHAPED_ID, message=_SYNTHETIC_LETTER)
 
     assert len(spy.calls) == 2
-    assert "data.emailCC missing; keys received: recruiters" in result["error"]
-    assert "rec@example.invalid" not in result["error"]
+    assert "error" in result
     assert await db.get_daily_sent_count(info.account_label) == 0
-
-    ctx2, info2, db2 = await _new_session(tmp_path)
-    wrong_type_cc = _raw_from_body({"data": {"emailCC": "not-a-list"}, "metadata": {}})
-    spy2 = _install_seq_fetch(monkeypatch, [_RESOLVE_IDNO_OK, wrong_type_cc])
-
-    result2 = await send_inquiry(ctx=ctx2, job_id="12355016", candidate_id=_PID_SHAPED_ID, message=_SYNTHETIC_LETTER)
-
-    assert len(spy2.calls) == 2
-    assert "error" in result2
-    assert await db2.get_daily_sent_count(info2.account_label) == 0
 
 
 @pytest.mark.asyncio
