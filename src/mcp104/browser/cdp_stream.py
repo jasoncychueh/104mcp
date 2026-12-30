@@ -105,6 +105,19 @@ _NAMED_KEY_CODES = {
 # "none" 而不是 "left"（見模組頂端約束 4）。
 _MOUSE_BUTTONS = {-1: "none", 0: "left", 1: "middle", 2: "right"}
 
+# 可以打字的欄位；手機的檢視頁靠它們的位置決定點下去要不要叫出鍵盤。只讀位置，不讀內容。
+_TEXT_FIELD_SELECTOR = (
+    "input:not([type=button], [type=submit], [type=reset], [type=image], [type=checkbox],"
+    " [type=radio], [type=file], [type=range], [type=color], [type=hidden]), textarea, [contenteditable]"
+)
+_FIELD_RECTS_JS = """els => els
+  .filter(el => !el.disabled && !el.readOnly && el.getAttribute('contenteditable') !== 'false')
+  .map(el => el.getBoundingClientRect())
+  .filter(r => r.width > 0 && r.height > 0)
+  .map(r => [r.x, r.y, r.width, r.height])"""
+# 頁面沒有回應時，查欄位位置不能拖住 watchdog 重啟畫面。
+FIELD_QUERY_TIMEOUT_SECONDS = 1.0
+
 _POINTER_EVENT_KINDS = ("mousePressed", "mouseReleased", "mouseMoved")
 
 
@@ -259,6 +272,8 @@ class CdpLoginStream:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_frame_at: float = 0.0
         self._state: str = "waiting"
+        # 最近一次推送的欄位位置；None＝還不知道
+        self._field_rects: list[list[float]] | None = None
         # Dedup key for watchdog restart failures: the watchdog polls every
         # WATCHDOG_POLL_SECONDS, so an ongoing failure (e.g. the CDP
         # connection itself is gone) would otherwise log once per poll
@@ -277,6 +292,7 @@ class CdpLoginStream:
         `await refresh_for_new_viewer()`，讓這個檢視者立刻拿到一張新畫面——那對 CDP
         呼叫不在這裡，因為 `await` 進不了同步函式。"""
         self._viewers.add(sink)
+        self._field_rects = None  # 新的檢視者還不知道欄位位置，下一輪重新推送
 
     def remove_viewer(self, sink: Any) -> None:
         """同步：把 `sink` 移出扇出名單，不碰 CDP。"""
@@ -288,6 +304,35 @@ class CdpLoginStream:
         task = asyncio.create_task(coro)
         self._pending_tasks.add(task)
         task.add_done_callback(self._pending_tasks.discard)
+
+    async def _query_field_rects(self) -> list[list[float]]:
+        rects: list[list[float]] = []
+        for frame in self._page.frames:
+            found = await frame.locator(_TEXT_FIELD_SELECTOR).evaluate_all(_FIELD_RECTS_JS)
+            if not found:
+                continue
+            dx = dy = 0.0
+            if frame != self._page.main_frame:
+                box = await (await frame.frame_element()).bounding_box()
+                if box is None:
+                    continue
+                dx, dy = box["x"], box["y"]
+            rects += [[x + dx, y + dy, w, h] for x, y, w, h in found]
+        return rects
+
+    async def _push_field_rects(self) -> None:
+        """查一次欄位位置，有變才推給檢視者。查不到（換頁中、頁面沒回應）就推 None，檢視頁
+        會退回「點哪裡都叫出鍵盤」。"""
+        try:
+            rects = await asyncio.wait_for(self._query_field_rects(), FIELD_QUERY_TIMEOUT_SECONDS)
+        except Exception:
+            rects = None
+        if rects == self._field_rects:
+            return
+        self._field_rects = rects
+        payload = json.dumps({"type": "fields", "rects": rects})
+        for sink in list(self._viewers):
+            self._track(_safe_send_str(sink, payload))
 
     def _on_screencast_frame(self, params: dict) -> None:
         assert self._loop is not None
@@ -345,6 +390,8 @@ class CdpLoginStream:
                 # 下一輪又立刻判定「還是逾時」而連續重啟；如果這次真的沒有生效，下一個
                 # WATCHDOG_IDLE_SECONDS 視窗會再試一次，不會卡死在密集重試迴圈裡。
                 self._last_frame_at = self._loop.time()
+            if self._viewers and self._state == "waiting":
+                await self._push_field_rects()
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()

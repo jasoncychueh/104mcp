@@ -247,9 +247,12 @@ _PAGE_HTML = """<!doctype html>
   html, body { margin: 0; padding: 0; background: #111; color: #eee; font-family: sans-serif; }
   #status { padding: 8px 12px; font-size: 14px; background: #222; }
   #screen { display: block; width: 100%; max-width: 1600px; margin: 0 auto; cursor: default; background: #000; }
+  #screen { touch-action: manipulation; }
   /* 看不見的輸入欄：手機要有輸入欄取得焦點才會跳出鍵盤。字級小於 16px 時 iPhone 會放大頁面。 */
   #typing { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0;
-    font-size: 16px; opacity: 0; resize: none; }
+    font-size: 16px; opacity: 0; resize: none;
+    /* 會移到手指的位置；不讓它接到指標事件，否則「放開」落在它身上，104 只收到按下 */
+    pointer-events: none; }
 </style>
 </head>
 <body>
@@ -263,6 +266,8 @@ _PAGE_HTML = """<!doctype html>
   var img = document.getElementById("screen");
   var statusEl = document.getElementById("status");
   var lastMetadata = null;
+  // 104 頁面上可以打字的欄位（頁面座標的 [x, y, 寬, 高]）；null＝伺服器還沒說或查不到
+  var fields = null;
   var receivedCompleted = false;
   var proto = location.protocol === "https:" ? "wss:" : "ws:";
   var ws = new WebSocket(proto + "//" + location.host + location.pathname + "/ws");
@@ -279,6 +284,8 @@ _PAGE_HTML = """<!doctype html>
     if (msg.type === "frame") {
       lastMetadata = msg.metadata || null;
       img.src = "data:image/jpeg;base64," + msg.data;
+    } else if (msg.type === "fields") {
+      fields = msg.rects;
     } else if (msg.type === "state") {
       if (msg.value === "completed") {
         receivedCompleted = true;
@@ -343,6 +350,17 @@ _PAGE_HTML = """<!doctype html>
     flushTyping();
   });
 
+  // 手機只允許在點下的當下叫出鍵盤，來不及問伺服器，所以用事先收到的欄位位置判斷。
+  // 不知道欄位在哪裡時一律當成是：多跳一次鍵盤可以收起，跳不出來就沒辦法登入。
+  function onField(g) {
+    if (!fields || !g.device_width || !g.rect_w) return true;
+    var x = g.offset_x * g.device_width / g.rect_w;
+    var y = g.offset_y * g.device_height / g.rect_h;
+    return fields.some(function (r) {
+      return x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3];
+    });
+  }
+
   img.addEventListener("pointerdown", function (e) { touching = e.pointerType === "touch"; });
 
   img.addEventListener("mousedown", function (e) {
@@ -352,9 +370,11 @@ _PAGE_HTML = """<!doctype html>
       // 也會結束組字，文字會在這次點擊之前送到原本的欄位。輸入欄移到手指的位置，頁面放大時
       // 才不會被捲到別處。
       typing.blur();
-      typing.style.left = e.pageX + "px";
-      typing.style.top = e.pageY + "px";
-      typing.focus({ preventScroll: true });
+      if (onField(geometry(e))) {
+        typing.style.left = e.pageX + "px";
+        typing.style.top = e.pageY + "px";
+        typing.focus({ preventScroll: true });
+      }
     }
     send(Object.assign({ type: "mouse", event: "mousePressed",
       button: e.button, clickCount: e.detail || 1 }, geometry(e)));
