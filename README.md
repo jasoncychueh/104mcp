@@ -17,8 +17,7 @@
 
 ## 安裝
 
-只要三步，照著做即可。以 Claude Code 為例，其他 MCP client 的設定檔格式不同，
-但欄位相同。
+只要三步，照著做即可。
 
 1. 安裝 [uv](https://docs.astral.sh/uv/)。
 
@@ -34,33 +33,51 @@
    curl -LsSf https://astral.sh/uv/install.sh | sh
    ```
 
-2. 在專案根目錄的 `.mcp.json` 加入：
+2. 加到你用的 agent。[add-mcp](https://github.com/neon-solutions/add-mcp) 會找出電腦上的 Claude Code、Cursor、Codex、Gemini CLI 等 agent，把設定寫進每一個，不會動到原本的其他設定：
 
-   ```json
-   {
-     "mcpServers": {
-       "104-mcp": {
-         "command": "uvx",
-         "args": ["mcp104"],
-         "timeout": 120000
-       }
-     }
-   }
+   ```
+   uvx add-mcp mcp104 --all
    ```
 
-   不需要任何環境變數。`timeout` 是單一工具呼叫的上限（毫秒），120 秒是本專案建議
-   的值，請照抄。
+   只想裝到其中幾個，把 `--all` 換成 `-a claude-code -a cursor` 這樣的寫法。以前手動設定過的，
+   先移除舊的 `104-mcp`，才不會重複。
 
-   想用 GitHub 上最新、尚未發布到 PyPI 的版本，`args` 改成
-   `["--from", "git+https://github.com/jasoncychueh/104mcp.git", "mcp104"]`。
+   不需要任何環境變數。
 
-3. 啟動 Claude Code，請 Agent 呼叫 `login()`，在跳出的瀏覽器視窗完成 104 登入。
+3. 重新啟動 agent，請它呼叫 `login()`，在跳出的瀏覽器視窗完成 104 登入。
    第一次登入會自動下載一份專用的 Chromium（約 300 MB），不需要自己安裝任何東西。
+
+### 手動設定
+
+不想用 add-mcp，或想自己指定逾時、改用 GitHub 上的版本時，第 2 步改成自己設定。以 Claude
+Code 為例，其他 MCP client 的設定檔格式不同，但欄位相同。
+
+在專案根目錄的 `.mcp.json` 加入：
+
+```json
+{
+  "mcpServers": {
+    "104-mcp": {
+      "command": "uvx",
+      "args": ["mcp104"],
+      "timeout": 120000
+    }
+  }
+}
+```
+
+不需要任何環境變數。`timeout` 是單一工具呼叫的上限（毫秒），120 秒是本專案建議
+的值，請照抄。
+
+想用 GitHub 上最新、尚未發布到 PyPI 的版本，`args` 改成
+`["--from", "git+https://github.com/jasoncychueh/104mcp.git", "mcp104"]`。
 
 ### 常見狀況
 
 - **第一次連線逾時**：Claude Code 給 MCP server 30 秒啟動時間，`uvx` 第一次要
   下載並建置套件，可能超過 30 秒。用 `/mcp` 重新連線一次即可，之後約 1 秒就能啟動。
+- **登入時工具逾時**：等待登入的工具一次最多等 90 秒，有些 agent 的預設上限比較短。改用上面的
+  「手動設定」，把單一工具呼叫的上限設成 120 秒。
 - **更新到新版**：`uvx` 會用快取，不會自動抓新版。跑一次
   `uvx --refresh mcp104`（GitHub 版是 `uvx --refresh --from git+https://github.com/jasoncychueh/104mcp.git mcp104`）。
 - **換帳號**：`logout()` 再 `login()` 用另一個 104 帳號登入即可。候選人狀態和每日發送
